@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from bot.services.crypto_payments import ingest_crypto_payment
+from bot.services.crypto_payments import NativeDuplicateError, ingest_crypto_payment
 from bot.services.quicknode import config as qc
 from bot.services.quicknode import sources, store
 from bot.services.quicknode.decode import (
@@ -209,6 +209,8 @@ async def _handle_transfer(
             test=qc.test_posts(),
             allow_auto_bind=False,
         )
+    except NativeDuplicateError:
+        return await hold("native_credit_exists", **priced)
     except Exception as exc:
         payment_id = store.crypto_payment_id_for(t.key)
         if payment_id is None:

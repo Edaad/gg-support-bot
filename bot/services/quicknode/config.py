@@ -129,6 +129,9 @@ class WalletMap:
     def chains(self) -> list[str]:
         return [c for c in CHAINS if self._by_chain[c]]
 
+    def for_chain(self, chain: str) -> list[TrackedWallet]:
+        return list(self._by_chain.get(chain, {}).values())
+
 
 def canonical_address(chain: str, address: str) -> str:
     raw = (address or "").strip()
@@ -278,6 +281,58 @@ def slack_channel_id() -> str | None:
     return None
 
 
+# ------------------------------------------- contract-sent native coin (finds)
+
+NATIVE_POLL_INTERVAL = timedelta(minutes=5)
+NATIVE_FIND_INTERVAL = timedelta(seconds=60)
+NATIVE_RUN_BUDGET = timedelta(minutes=2)
+NATIVE_MAX_WINDOW_BLOCKS = 3000  # per chain per run; the rest waits for the next run
+NATIVE_MAX_FINDS_PER_BLOCK = 50
+NATIVE_TRACE_GIVE_UP = timedelta(hours=6)
+NATIVE_SOURCE_MISMATCH_RUNS = 3
+NATIVE_CHECKPOINTS_KEPT = 1000
+NATIVE_FIND_BATCH = 10
+NATIVE_FIND_HASH_GRACE = timedelta(hours=1)
+NATIVE_DUST_FLOOR_USD = "0.50"
+# Upper bound on the dust floor whatever the price feeds say (wei).
+NATIVE_DUST_FLOOR_CAP_WEI = {
+    ETHEREUM: 3 * 10**14,  # 0.0003 ETH
+    BASE: 3 * 10**14,
+    BSC: 10**15,  # 0.001 BNB
+}
+
+# Independent nodes that keep recent state (balance at N-1). The hint path's
+# ``PUBLIC_RPC_DEFAULTS`` BSC node keeps none, so finds use their own list.
+STATE_RPC_DEFAULTS = {
+    ETHEREUM: "https://ethereum-rpc.publicnode.com",
+    BSC: "https://bsc-rpc.publicnode.com",
+    BASE: "https://mainnet.base.org",
+}
+
+
+def native_finds_enabled() -> bool:
+    """Off unless ``QUICKNODE_NATIVE_FINDS`` is 1/true (and wallets are configured)."""
+    return verifier_enabled() and _env("QUICKNODE_NATIVE_FINDS").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def native_post_chains() -> frozenset[str]:
+    """Chains whose verified finds are posted; every other chain is shadow only."""
+    return frozenset(
+        c.strip().lower()
+        for c in _env("QUICKNODE_NATIVE_POST_CHAINS").split(",")
+        if c.strip()
+    )
+
+
+def state_rpc_url(chain: str) -> str:
+    """Source B for finds; ``QUICKNODE_STATE_RPC_URL_<CHAIN>`` overrides."""
+    return _env(f"QUICKNODE_STATE_RPC_URL_{chain.upper()}") or STATE_RPC_DEFAULTS[chain]
+
+
 EXPLORER_TX_URLS = {
     ETHEREUM: "https://etherscan.io/tx/{tx}",
     BSC: "https://bscscan.com/tx/{tx}",
@@ -290,3 +345,7 @@ EXPLORER_TX_URLS = {
 
 def explorer_url(chain: str, tx_hash: str) -> str:
     return EXPLORER_TX_URLS[chain].format(tx=tx_hash)
+
+
+def explorer_block_url(chain: str, number: int) -> str:
+    return EXPLORER_TX_URLS[chain].split("/tx/")[0] + f"/block/{int(number)}"

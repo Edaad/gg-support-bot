@@ -470,6 +470,11 @@ def method_handle_for_payment(payment: object, method_slug: str) -> str | None:
     return None
 
 
+def is_via_contract(payment: object) -> bool:
+    """Crypto paid inside a contract call; its sender identity is never remembered."""
+    return bool(getattr(payment, "via_contract", False))
+
+
 def identity_kwargs_for_payment(payment: object, method_slug: str) -> dict:
     slug = (method_slug or "").strip().lower()
     if slug == "crypto":
@@ -488,6 +493,10 @@ def candidates_for_payment(
     filter_alert_scope: str | None = None,
     test_scope: bool | None = None,
 ) -> list[CandidateGroup]:
+    if is_via_contract(payment):
+        # The sender is a shared payout contract's caller: its history would
+        # suggest one player's group for everyone it pays.
+        return []
     kwargs = identity_kwargs_for_payment(payment, method_slug)
     if filter_alert_scope is not None:
         kwargs["filter_alert_scope"] = filter_alert_scope

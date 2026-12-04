@@ -134,6 +134,89 @@ class PriceBook:
         return decide_quote(symbol, cb, cg)
 
 
+COINBASE_CANDLES_URL = "https://api.exchange.coinbase.com/products/{symbol}-USD/candles"
+COINGECKO_RANGE_URL = "https://api.coingecko.com/api/v3/coins/{coin}/market_chart/range"
+CANDLE_MAX_GAP_SEC = 300
+RANGE_MAX_GAP_SEC = 3600
+
+
+async def coinbase_price_at(client: httpx.AsyncClient, symbol: str, ts: int) -> Decimal:
+    """Close of the 1-minute candle nearest ``ts`` (unix seconds)."""
+    resp = await client.get(
+        COINBASE_CANDLES_URL.format(symbol=symbol),
+        params={"granularity": 60, "start": ts - 600, "end": ts + 600},
+        headers={"User-Agent": "gg-support-bot"},
+    )
+    resp.raise_for_status()
+    candles = resp.json()
+    if not isinstance(candles, list) or not candles:
+        raise PriceFeedError("no candles")
+    best = min(candles, key=lambda c: abs(int(c[0]) + 30 - ts))
+    if abs(int(best[0]) + 30 - ts) > CANDLE_MAX_GAP_SEC:
+        raise PriceFeedError("no candle near block time")
+    return _positive(best[4])
+
+
+async def coingecko_price_at(
+    client: httpx.AsyncClient, symbol: str, ts: int
+) -> Decimal:
+    """Point nearest ``ts`` from ``market_chart/range`` (5 min under a day, hourly after)."""
+    coin = COINGECKO_IDS[symbol]
+    headers = {}
+    key = (os.getenv(COINGECKO_API_KEY_ENV) or "").strip()
+    if key:
+        headers["x-cg-demo-api-key"] = key
+    resp = await client.get(
+        COINGECKO_RANGE_URL.format(coin=coin),
+        params={"vs_currency": "usd", "from": ts - 3600, "to": ts + 3600},
+        headers=headers,
+    )
+    resp.raise_for_status()
+    points = resp.json().get("prices") or []
+    if not points:
+        raise PriceFeedError("no range points")
+    best = min(points, key=lambda p: abs(int(p[0]) // 1000 - ts))
+    if abs(int(best[0]) // 1000 - ts) > RANGE_MAX_GAP_SEC:
+        raise PriceFeedError("no point near block time")
+    return _positive(best[1])
+
+
+async def historical_quote(symbol: str, ts: int) -> Quote:
+    """Price at a past moment from both feeds, under the same agreement rule."""
+    if symbol not in COINGECKO_IDS:
+        return Quote(ok=False, reason="no_price_feed")
+    cb = cg = None
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
+        try:
+            cb = await coinbase_price_at(client, symbol, ts)
+        except Exception as exc:
+            logger.warning(
+                "quicknode: coinbase candle failed %s %s", symbol, type(exc).__name__
+            )
+        try:
+            cg = await coingecko_price_at(client, symbol, ts)
+        except Exception as exc:
+            logger.warning(
+                "quicknode: coingecko range failed %s %s", symbol, type(exc).__name__
+            )
+    return decide_quote(symbol, cb, cg)
+
+
+async def spot_prices(symbol: str) -> tuple[Decimal | None, Decimal | None]:
+    """Both feeds' spot prices, None for a feed that failed (no agreement rule)."""
+    cb = cg = None
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
+        try:
+            cb = await coinbase_price(client, symbol)
+        except Exception:
+            cb = None
+        try:
+            cg = await coingecko_price(client, symbol)
+        except Exception:
+            cg = None
+    return cb, cg
+
+
 def token_amount(raw: int, decimals: int) -> Decimal:
     return Decimal(int(raw)).scaleb(-int(decimals), context=_EXACT)
 

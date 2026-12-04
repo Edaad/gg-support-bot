@@ -43,6 +43,16 @@ def make_sqlite_session_factory(table_names: list[str]):
             default = col.server_default
             if default is not None and "::" in str(getattr(default, "arg", "")):
                 col.server_default = None
+        # ``to_metadata`` drops ``Index(...).ddl_if(dialect="postgresql")``, so
+        # remove Postgres-only (expression / partial) indexes by name here.
+        pg_only = {
+            idx.name
+            for idx in Base.metadata.tables[table.name].indexes
+            if getattr(getattr(idx, "_ddl_if", None), "dialect", None) == "postgresql"
+        }
+        for idx in list(table.indexes):
+            if idx.name in pg_only:
+                table.indexes.discard(idx)
     md.create_all(engine)
     return sessionmaker(bind=engine, expire_on_commit=False)
 

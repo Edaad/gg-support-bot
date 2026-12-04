@@ -132,6 +132,10 @@ async def _post_init_dm_gc_listener(app, *, test_mode: bool = False):
 
         schedule_quicknode_verifier_job(app)
 
+        from bot.services.quicknode.native_verifier import schedule_native_jobs
+
+        schedule_native_jobs(app)
+
         from bot.services.group_chat_transcript_cron import (
             schedule_group_chat_transcript_job,
         )
