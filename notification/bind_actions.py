@@ -13,6 +13,7 @@ from bot.services.payment_bind_candidates import (
     bind_scope_mismatch_error,
     candidates_for_payment,
     identity_kwargs_for_payment,
+    is_via_contract,
     method_handle_for_payment,
     reset_all_candidates,
     upsert_candidate_on_bind,
@@ -305,6 +306,12 @@ async def confirm_add_candidate(
     payment = load_payment(method_slug, payment_id)
     if payment is None:
         return False, "Payment not found."
+    if is_via_contract(payment):
+        return (
+            False,
+            "This deposit came through a shared payout contract, so its sender "
+            "can't be remembered for a group. Bind it directly instead.",
+        )
 
     logger.info(
         "payment_bind: confirm_add_candidate start method=%s payment_id=%s "

@@ -314,6 +314,20 @@ def find_crypto_payment_by_notification_message(
         )
 
 
+NATIVE_TX_INDEX = "uq_crypto_payments_evm_native_tx_to"
+
+
+class NativeDuplicateError(Exception):
+    """An EVM native credit for this (chain, tx, recipient) already exists under
+    another source_external_id. Never retry: a person has to look."""
+
+
+def _is_native_index_violation(exc: IntegrityError) -> bool:
+    diag = getattr(getattr(exc, "orig", None), "diag", None)
+    name = getattr(diag, "constraint_name", None)
+    return name == NATIVE_TX_INDEX or NATIVE_TX_INDEX in str(exc)
+
+
 async def ingest_crypto_payment(
     *,
     amount: str | int | float | Decimal,
@@ -330,12 +344,20 @@ async def ingest_crypto_payment(
     source_external_id: Optional[str] = None,
     test: bool = False,
     allow_auto_bind: bool = True,
+    via_contract: bool = False,
 ) -> IngestResult:
     """Create payment row, auto-bind known wallet+scope, send Telegram notification.
 
     ``allow_auto_bind=False`` never binds on its own: every candidate group is
     shown, even a single match, and staff pick one. QuickNode deposits use it
     because they carry no exchange label for a shared hot wallet.
+
+    ``via_contract=True`` marks native coin that arrived inside a contract call.
+    Its sender is shared (an exchange's payout wallet), so it gets no candidates
+    and is never written to bind history.
+
+    Raises ``NativeDuplicateError`` when another row already credits the same EVM
+    native (chain, tx, recipient).
     """
     symbol = (token_symbol or "").strip().upper()
     if not symbol:
@@ -404,11 +426,16 @@ async def ingest_crypto_payment(
             alert_name=alert,
             alert_scope=alert_scope,
             is_test=bool(test),
+            via_contract=bool(via_contract),
         )
         session.add(payment)
         try:
             session.flush()
-        except IntegrityError:
+        except IntegrityError as exc:
+            if _is_native_index_violation(exc):
+                raise NativeDuplicateError(
+                    f"native credit exists for {chain_norm} {tx_hash} -> {to_addr}"
+                ) from exc
             if not ext_id:
                 raise
             logger.info(
@@ -655,7 +682,9 @@ async def bind_crypto_payment_by_id(
             auto_bound=False,
             bound_by_telegram_user_id=bound_by_telegram_user_id,
         )
-        if not sender_is_exchange(payment.from_entity_name):
+        if not sender_is_exchange(payment.from_entity_name) and not bool(
+            getattr(payment, "via_contract", False)
+        ):
             _upsert_wallet_binding(
                 session,
                 from_address=payment.from_address,

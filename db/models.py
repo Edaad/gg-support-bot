@@ -2117,6 +2117,19 @@ class CryptoPayment(Base):
         Index("ix_crypto_payments_created_at", "created_at"),
         Index("ix_crypto_payments_method_owner_created", "method_owner", "created_at"),
         Index("ix_crypto_payments_alert_scope", "alert_scope"),
+        # One native credit per (chain, tx, recipient) on EVM chains, whatever the
+        # source_external_id format (Arkham, QuickNode direct, QuickNode internal).
+        Index(
+            "uq_crypto_payments_evm_native_tx_to",
+            "chain",
+            text("lower(transaction_hash::text)"),
+            text("lower(to_address::text)"),
+            unique=True,
+            postgresql_where=text(
+                "chain IN ('ethereum', 'base', 'bsc') "
+                "AND token_symbol IN ('ETH', 'BNB') AND NOT is_test"
+            ),
+        ).ddl_if(dialect="postgresql"),
     )
 
     id = Column(Integer, primary_key=True)
@@ -2145,6 +2158,11 @@ class CryptoPayment(Base):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     is_test = Column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Native coin that reached us inside a contract call (e.g. an exchange batch
+    # payout). The sender is shared, so it never feeds bind candidates or history.
+    via_contract = Column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     bound_at = Column(DateTime(timezone=True), nullable=True)
@@ -4029,3 +4047,111 @@ class QuicknodeTransfer(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class QuicknodePollCheckpoint(Base):
+    """A final block height the native-coin poller has fully processed, with its hash."""
+
+    __tablename__ = "quicknode_poll_checkpoints"
+    __table_args__ = (
+        Index(
+            "uq_quicknode_poll_checkpoints_chain_height", "chain", "height", unique=True
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True)
+    chain = Column(String(16), nullable=False)
+    height = Column(BigInteger, nullable=False)
+    block_hash = Column(String(128), nullable=False)
+    processed_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class QuicknodeNativeFind(Base):
+    """Native coin a block trace says reached a tracked wallet inside a contract call."""
+
+    __tablename__ = "quicknode_native_finds"
+    __table_args__ = (
+        Index(
+            "uq_quicknode_native_finds_chain_tx_wallet",
+            "chain",
+            "tx_hash",
+            "wallet",
+            unique=True,
+        ),
+        Index("ix_quicknode_native_finds_due", "state", "next_check_at"),
+        Index("ix_quicknode_native_finds_block", "chain", "block_number", "wallet"),
+    )
+
+    id = Column(BigInteger, primary_key=True)
+    chain = Column(String(16), nullable=False)
+    tx_hash = Column(String(128), nullable=False)
+    wallet = Column(String(128), nullable=False)
+    owner = Column(String(8), nullable=False)
+    from_address = Column(String(128), nullable=True)
+    block_number = Column(BigInteger, nullable=False)
+    block_hash = Column(String(128), nullable=False)
+    block_time = Column(BigInteger, nullable=True)
+    delta_raw = Column(Text, nullable=False)
+    # pending | dust | shadow | posted | held | rejected
+    state = Column(
+        String(16), nullable=False, default="pending", server_default="pending"
+    )
+    reason = Column(Text, nullable=True)
+    usd_price = Column(Text, nullable=True)
+    price_sources = Column(Text, nullable=True)
+    amount_usd = Column(Text, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    first_seen_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    next_check_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+    alerted_at = Column(DateTime(timezone=True), nullable=True)
+    crypto_payment_id = Column(
+        Integer, ForeignKey("crypto_payments.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
+class QuicknodeHeldBlock(Base):
+    """A block the poller could not split into verified per-tx native amounts.
+
+    Never credited as a whole; staff resolve it into per-tx credits. ``wallet`` is
+    ``*`` when the whole block failed (trace error) rather than one wallet's check.
+    """
+
+    __tablename__ = "quicknode_held_blocks"
+    __table_args__ = (
+        Index(
+            "uq_quicknode_held_blocks_chain_hash_wallet",
+            "chain",
+            "block_hash",
+            "wallet",
+            unique=True,
+        ),
+    )
+
+    id = Column(BigInteger, primary_key=True)
+    chain = Column(String(16), nullable=False)
+    block_number = Column(BigInteger, nullable=False)
+    block_hash = Column(String(128), nullable=False)
+    wallet = Column(String(128), nullable=False)
+    balance_delta_raw = Column(Text, nullable=True)
+    reason = Column(Text, nullable=False)
+    # failing (retrying) | open (needs staff) | resolved
+    state = Column(String(16), nullable=False, default="open", server_default="open")
+    failures = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    first_seen_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    resolved_by = Column(Text, nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
