@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from telegram.ext import ConversationHandler
 
 from bot.handlers import cashout as co
+from bot.services.club import CashoutGate
 from bot.handlers import deposit as dep
 from bot.handlers import flow_staleness as fs
 
@@ -335,7 +336,7 @@ class TestCashoutAmountActorGating(unittest.IsolatedAsyncioTestCase):
         update.message.reply_text.assert_not_called()
         self.assertNotIn("cashout_amount", context.chat_data)
 
-    @patch.object(co, "check_cashout_eligibility", return_value=(True, ""))
+    @patch.object(co, "check_cashout_gate", return_value=CashoutGate(True))
     @patch.object(co, "is_club_staff", return_value=False)
     @patch.object(co, "get_cashout_max_amount", return_value=None)
     @patch.object(

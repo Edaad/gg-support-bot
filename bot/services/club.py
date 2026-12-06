@@ -2,6 +2,7 @@
 
 import logging
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional, List, Tuple
@@ -989,10 +990,11 @@ def check_earlyrb_recheck_throttle(
 def cashout_shown_on_popup_keyboard(club_id: int, chat_id: int) -> bool:
     """Whether idle popup install should include /cashout (read-only).
 
-    Hides cashout when the raw cooldown timer would block. Business hours are
-    advisory only and do not hide the button. Permanent bypass always shows
+    Hides cashout when the raw cooldown timer would block and the group has no
+    cashout method that skips the cooldown. Business hours are advisory only and
+    do not hide the button. Permanent bypass always shows
     cashout. One-time bypass is ignored here (still applies on real /cashout
-    via check_cashout_eligibility). Fail open.
+    via check_cashout_gate). Fail open.
     """
     try:
         if has_permanent_cashout_bypass(int(club_id), int(chat_id)):
@@ -1011,7 +1013,10 @@ def cashout_shown_on_popup_keyboard(club_id: int, chat_id: int) -> bool:
                     last, settings["cooldown_hours"], now_utc
                 )
                 if not passed:
-                    return False
+                    # Methods that skip the cooldown (e.g. crypto) keep /cashout usable.
+                    return has_cooldown_exempt_cashout_methods(
+                        int(club_id), int(chat_id)
+                    )
 
         return True
     except Exception:
@@ -1046,24 +1051,100 @@ def cashout_outside_hours_range(club_id: int) -> Optional[str]:
     return _outside_hours_range(settings)
 
 
-def check_cashout_eligibility(club_id: int, chat_id: int) -> tuple[bool, Optional[str]]:
-    """Check cooldown (hard) + business hours (advisory).
+def cooldown_exempt_cashout_methods(
+    methods: List[dict],
+) -> List[dict]:
+    """Methods that stay available while the club's cashout cooldown is running."""
+    return [m for m in methods if not m.get("applies_cashout_cooldown", True)]
 
-    Returns ``(eligible, message)``:
-    - cooldown not passed → ``(False, denial)``
-    - eligible + outside hours → ``(True, advisory)``
-    - eligible + within hours / hours off → ``(True, None)``
+
+def has_cooldown_exempt_cashout_methods(club_id: int, chat_id: int) -> bool:
+    """True if this group can see at least one cashout method that skips the cooldown.
+
+    Uses the same visibility as the /cashout keyboard (blacklist/whitelist,
+    crypto only after a bound crypto deposit), ignoring amount limits. Simple
+    mode has no method picker, so it never has exempt methods. Fails closed:
+    on error the full cooldown applies, as it did before per-method settings.
+    """
+    try:
+        if get_club_simple_mode(int(club_id), "cashout"):
+            return False
+        exempt = cooldown_exempt_cashout_methods(
+            get_methods_for_amount(int(club_id), "cashout", None)
+        )
+        if not exempt:
+            return False
+        from bot.services.deposit_method_access import (
+            filter_cashout_methods_for_chat,
+        )
+
+        return bool(filter_cashout_methods_for_chat(int(chat_id), exempt))
+    except Exception:
+        logger.warning(
+            "has_cooldown_exempt_cashout_methods failed club_id=%s chat_id=%s",
+            club_id,
+            chat_id,
+            exc_info=True,
+        )
+        return False
+
+
+@dataclass(frozen=True)
+class CashoutGate:
+    """Result of the cashout cooldown + business-hours check.
+
+    ``eligible`` False: send ``message`` (the denial) and stop.
+    ``eligible`` True: send ``message`` if set (hours advisory) and continue.
+    ``cooldown_denial`` set while eligible: the cooldown is running, so only
+    methods that skip it may be offered; send it if none fit.
+    """
+
+    eligible: bool
+    message: Optional[str] = None
+    cooldown_denial: Optional[str] = None
+
+
+def _cooldown_denial_text(
+    cooldown_hours: int,
+    wait_str: str,
+    eligible_at_est: Optional[datetime],
+    now_est: datetime,
+) -> str:
+    elig_time = eligible_at_est.strftime("%-I:%M %p") if eligible_at_est else ""
+    elig_day = (
+        _day_label(eligible_at_est.date(), now_est.date()) if eligible_at_est else ""
+    )
+    return (
+        f"Sorry, you must wait {cooldown_hours} hours since your last "
+        f"deposit or cashout! Your remaining waiting time is {wait_str}.\n\n"
+        f"You can reach back out at {elig_time} EST {elig_day} "
+        f"and you will be cashed out instantly!\n\n"
+        f"Deposits and any other inquiries are open 24/7 so feel free "
+        f"to reach out to our team about anything else!"
+    )
+
+
+def check_cashout_gate(
+    club_id: int, chat_id: int, *, allow_exempt_methods: bool = True
+) -> CashoutGate:
+    """Cooldown (hard, per method) + business hours (advisory).
+
+    The club's cooldown applies to every cashout method whose
+    ``applies_cashout_cooldown`` is on (the default). While it is running, the
+    flow may continue if the group can use a method that skips it; the caller
+    then offers only those methods. Pass ``allow_exempt_methods=False`` where
+    there is no method picker.
     """
     settings = get_cooldown_settings(club_id)
     if not settings:
-        return True, None
+        return CashoutGate(True)
 
     now_utc = datetime.now(timezone.utc)
     now_est = now_utc.astimezone(EST)
-    cooldown_on = settings["cooldown_enabled"]
+    cooldown_denial: Optional[str] = None
 
     # ── Cooldown hard gate ────────────────────────────────────────────────
-    if cooldown_on:
+    if settings["cooldown_enabled"]:
         bypass = check_and_consume_bypass(club_id, chat_id)
         if not bypass:
             last = get_last_activity(club_id, chat_id)
@@ -1072,30 +1153,36 @@ def check_cashout_eligibility(club_id: int, chat_id: int) -> tuple[bool, Optiona
                     last, settings["cooldown_hours"], now_utc
                 )
                 if not passed:
-                    cooldown_hours = settings["cooldown_hours"]
-                    elig_time = (
-                        eligible_at_est.strftime("%-I:%M %p") if eligible_at_est else ""
-                    )
-                    elig_day = (
-                        _day_label(eligible_at_est.date(), now_est.date())
-                        if eligible_at_est
-                        else ""
-                    )
-                    return False, (
-                        f"Sorry, you must wait {cooldown_hours} hours since your last "
-                        f"deposit or cashout! Your remaining waiting time is {wait_str}.\n\n"
-                        f"You can reach back out at {elig_time} EST {elig_day} "
-                        f"and you will be cashed out instantly!\n\n"
-                        f"Deposits and any other inquiries are open 24/7 so feel free "
-                        f"to reach out to our team about anything else!"
+                    cooldown_denial = _cooldown_denial_text(
+                        settings["cooldown_hours"], wait_str, eligible_at_est, now_est
                     )
 
+    if cooldown_denial and not (
+        allow_exempt_methods and has_cooldown_exempt_cashout_methods(club_id, chat_id)
+    ):
+        return CashoutGate(False, cooldown_denial)
+
     # ── Outside hours → allow with advisory notice ────────────────────────
+    advisory = None
     hours_range = _outside_hours_range(settings)
     if hours_range:
-        return True, (
+        advisory = (
             f"Cashouts submitted now are processed during business hours "
             f"({hours_range} EST). You can continue — we'll handle payout when hours open."
         )
+    return CashoutGate(True, advisory, cooldown_denial)
 
-    return True, None
+
+def check_cashout_eligibility(club_id: int, chat_id: int) -> tuple[bool, Optional[str]]:
+    """Check cooldown (hard, for every method) + business hours (advisory).
+
+    Returns ``(eligible, message)``:
+    - cooldown not passed → ``(False, denial)``
+    - eligible + outside hours → ``(True, advisory)``
+    - eligible + within hours / hours off → ``(True, None)``
+
+    Ignores per-method cooldown settings; the /cashout flow uses
+    :func:`check_cashout_gate`.
+    """
+    gate = check_cashout_gate(club_id, chat_id, allow_exempt_methods=False)
+    return gate.eligible, gate.message

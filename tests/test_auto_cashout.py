@@ -12,6 +12,7 @@ from bot.services import cashout_handle_validation as cv
 from bot.services import cashout_previous_tags as prev
 from bot.services import clubgg_deposit_api as api
 from bot.handlers import cashout as co
+from bot.services.club import CashoutGate
 
 
 class HandleValidationTests(unittest.TestCase):
@@ -200,7 +201,7 @@ class CashoutModePrecedenceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(co, "get_club_for_chat", return_value=7),
             patch.object(co, "update_group_name", return_value=None),
             patch.object(co, "is_club_staff", return_value=False),
-            patch.object(co, "check_cashout_eligibility", return_value=(True, None)),
+            patch.object(co, "check_cashout_gate", return_value=CashoutGate(True)),
             patch.object(co, "mark_active_flow", return_value=None),
             patch.object(co, "get_club_allows_multi_cashout", return_value=False),
             patch.object(co, "_cashout_amount_prompt_kwargs", return_value={}),
