@@ -43,6 +43,7 @@ const EMPTY: Partial<V2Method> = {
   has_sub_options: false,
   first_time_linking_enabled: false,
   first_time_bind_mode: null,
+  applies_cashout_cooldown: true,
   tracks_manual_requests: false,
   manual_request_variant_name: null,
 }
@@ -58,6 +59,7 @@ const DETAILS_SNAPSHOT_KEYS: (keyof V2Method)[] = [
   'has_sub_options',
   'first_time_linking_enabled',
   'first_time_bind_mode',
+  'applies_cashout_cooldown',
 ]
 
 function countAllVariants(m: V2Method): number {
@@ -86,6 +88,9 @@ function detailsPayload(form: Partial<V2Method>, direction: string): Partial<V2M
       payload.first_time_linking_enabled = false
       payload.first_time_bind_mode = null
     }
+  }
+  if (direction === 'cashout') {
+    payload.applies_cashout_cooldown = form.applies_cashout_cooldown ?? true
   }
   payload.is_active = form.is_active ?? true
   payload.is_public = form.is_public ?? true
@@ -272,6 +277,24 @@ function MethodDetailsForm({
             </p>
           )}
         </div>
+        {direction === 'cashout' && (
+          <div className="sm:col-span-2 space-y-1">
+            <label className="check-hit">
+              <input
+                type="checkbox"
+                checked={form.applies_cashout_cooldown ?? true}
+                onChange={(e) => setField('applies_cashout_cooldown', e.target.checked)}
+                className="h-4 w-4 rounded border-border bg-control text-accent focus:ring-accent"
+              />
+              Apply cashout cooldown
+            </label>
+            <p className="text-xs text-ink-faint pl-6">
+              Uses the club&apos;s Cashout Cooldown setting. Turn off to keep this
+              method available while a player is in cooldown; during cooldown
+              /cashout shows only methods with this off.
+            </p>
+          </div>
+        )}
         {direction === 'deposit' && (
           <div className="sm:col-span-2">
             <label htmlFor={depositLimitFieldId} className="label-field-xs">
@@ -799,6 +822,11 @@ export default function V2MethodEditor({ token, clubId, direction }: Props) {
                         {m.is_public === false && (
                           <span className="rounded bg-surface-raised px-1.5 py-0.5 text-xs text-ink-muted">
                             private
+                          </span>
+                        )}
+                        {direction === 'cashout' && m.applies_cashout_cooldown === false && (
+                          <span className="rounded bg-surface-raised px-1.5 py-0.5 text-xs text-ink-muted">
+                            no cooldown
                           </span>
                         )}
                       </div>

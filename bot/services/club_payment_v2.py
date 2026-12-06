@@ -46,6 +46,7 @@ def _method_dict(m: ClubPaymentMethod) -> dict:
         "max_amount": m.max_amount,
         "has_sub_options": m.has_sub_options,
         "is_public": bool(getattr(m, "is_public", True)),
+        "applies_cashout_cooldown": bool(getattr(m, "applies_cashout_cooldown", True)),
         "tracks_manual_requests": bool(getattr(m, "tracks_manual_requests", False)),
         "union_type": getattr(m, "union_type", None),
         "deposit_union": getattr(m, "deposit_union", None),

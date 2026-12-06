@@ -196,6 +196,7 @@ class ClubPaymentMethodCreate(BaseModel):
     deposit_limit: Optional[Decimal] = None
     first_time_linking_enabled: bool = False
     first_time_bind_mode: Optional[FirstTimeBindMode] = None
+    applies_cashout_cooldown: bool = True
     tracks_manual_requests: bool = False
     manual_request_variant_name: Optional[str] = None
     union_type: Optional[str] = None
@@ -217,6 +218,7 @@ class ClubPaymentMethodUpdate(BaseModel):
     deposit_limit: Optional[Decimal] = None
     first_time_linking_enabled: Optional[bool] = None
     first_time_bind_mode: Optional[FirstTimeBindMode] = None
+    applies_cashout_cooldown: Optional[bool] = None
     tracks_manual_requests: Optional[bool] = None
     manual_request_variant_name: Optional[str] = None
     union_type: Optional[str] = None
@@ -243,6 +245,7 @@ class ClubPaymentMethodRead(BaseModel):
     accumulated_amount: Optional[Decimal] = None
     first_time_linking_enabled: bool = False
     first_time_bind_mode: Optional[FirstTimeBindMode] = None
+    applies_cashout_cooldown: bool = True
     tracks_manual_requests: bool = False
     manual_request_variant_name: Optional[str] = None
     union_type: Optional[str] = None

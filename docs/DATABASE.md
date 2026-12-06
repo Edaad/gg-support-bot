@@ -195,7 +195,7 @@ Append-only style log of **completed** deposit and cashout actions for **cooldow
 | `cancelled` | bool | |
 | `created_at` | datetime | |
 
-**Business logic:** `check_cashout_eligibility` uses the **latest non-cancelled** deposit or cashout timestamp for that **support group** (`club_id` + `chat_id`). If cooldown is enabled, the next `/cashout` in that group must wait `cashout_cooldown_hours` after that timestamp (subject to bypasses). Business hours are advisory only (off-hours notice). Admin `/add` and `/cash` set the timer for the current group without replying to a message.
+**Business logic:** `check_cashout_eligibility` uses the **latest non-cancelled** deposit or cashout timestamp for that **support group** (`club_id` + `chat_id`). If cooldown is enabled, the next `/cashout` in that group must wait `cashout_cooldown_hours` after that timestamp (subject to bypasses). The cooldown is per method: while it runs, `/cashout` (`check_cashout_gate`) still opens if the group can see a cashout method with `applies_cashout_cooldown = false`, and offers only those methods; a cashout through one still resets the timer. Business hours are advisory only (off-hours notice). Admin `/add` and `/cash` set the timer for the current group without replying to a message.
 
 ---
 
@@ -268,6 +268,7 @@ Method **envelope** only — no `response_*` or Stripe fields on the method row.
 | `min_amount`, `max_amount` | Absolute amount envelope for the method |
 | `has_sub_options`, `is_active`, `sort_order` | Listing and crypto branching |
 | `deposit_limit`, `accumulated_amount` | Deposit cap tracking (deposit direction only) |
+| `applies_cashout_cooldown` | Cashout only, default `true`: the method follows the club's cashout cooldown. `false` keeps it offered while the group is in cooldown (e.g. crypto); during cooldown `/cashout` lists only these methods |
 | `tracks_manual_requests`, `union_type`, `pool_pay_type`, `deposit_union`, `method_tag` | **Pool Pay** shared methods (`pool_pay_type`: `union_method` or `large_cashout`; slug `{type}-union-{suffix}` or `{type}-lc-{suffix}`) |
 | `created_at`, `updated_at` | Audit |
 

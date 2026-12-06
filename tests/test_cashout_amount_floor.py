@@ -62,7 +62,7 @@ class AutoCashoutAmountTests(unittest.IsolatedAsyncioTestCase):
         state, context, _message, mock_eligible = await self._send("50.5")
         self.assertEqual(state, "SHOW")
         self.assertEqual(context.chat_data["cashout_amount"], Decimal("50"))
-        self.assertEqual(mock_eligible.call_args.args[2], Decimal("50"))
+        self.assertEqual(mock_eligible.call_args.args[3], Decimal("50"))
 
     async def test_player_under_a_dollar_asks_again(self) -> None:
         state, context, message, _mock = await self._send("0.50")

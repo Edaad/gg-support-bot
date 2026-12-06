@@ -303,6 +303,11 @@ class ClubPaymentMethod(Base):
     tracks_manual_requests = Column(
         Boolean, nullable=False, server_default=text("false"), default=False
     )
+    # Cashout only: false keeps the method available during the club's cashout
+    # cooldown (Club.cashout_cooldown_*). True = follow the club setting.
+    applies_cashout_cooldown = Column(
+        Boolean, nullable=False, server_default=text("true"), default=True
+    )
     union_type = Column(String(20), nullable=True)
     pool_pay_type = Column(
         String(20),

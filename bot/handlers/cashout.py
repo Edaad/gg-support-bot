@@ -28,7 +28,8 @@ from bot.services.club import (
     get_lowest_minimum,
     record_activity,
     cancel_last_cashout_activity,
-    check_cashout_eligibility,
+    check_cashout_gate,
+    cooldown_exempt_cashout_methods,
     cashout_outside_hours_range,
     is_club_staff,
     pick_variant,
@@ -100,6 +101,39 @@ def _cashout_amount_prompt_kwargs(context):
     if strip is not None:
         kwargs["reply_markup"] = strip
     return kwargs
+
+
+async def _gate_cashout(message, context, club_id, chat_id, *, has_methods=True):
+    """Cooldown + business-hours gate for a player cashout.
+
+    Replies and returns False when the player may not cash out. While the
+    cooldown is running but some methods skip it, stores the denial so the
+    method pickers offer only those methods.
+    """
+    gate = check_cashout_gate(club_id, chat_id, allow_exempt_methods=has_methods)
+    if not gate.eligible:
+        await message.reply_text(gate.message)
+        return False
+    if gate.cooldown_denial:
+        context.chat_data["cashout_cooldown_denial"] = gate.cooldown_denial
+    else:
+        context.chat_data.pop("cashout_cooldown_denial", None)
+    if gate.message:
+        await message.reply_text(gate.message)
+    return True
+
+
+def _cooldown_filtered_methods(context, methods):
+    """Drop methods that follow the cooldown while it is running for this flow."""
+    if not context.chat_data.get("cashout_cooldown_denial"):
+        return methods
+    return cooldown_exempt_cashout_methods(methods)
+
+
+def _method_blocked_by_cooldown(context, method) -> bool:
+    return bool(context.chat_data.get("cashout_cooldown_denial")) and bool(
+        (method or {}).get("applies_cashout_cooldown", True)
+    )
 
 
 async def cashout_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -182,15 +216,15 @@ async def cashout_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return CASHOUT_AMOUNT
 
+    simple = get_club_simple_mode(club_id, "cashout")
+
     # Cooldown + business hours check (admins/staff are exempt)
     is_staff = is_club_staff(user_id, club_id)
     if not is_staff:
-        eligible, msg = check_cashout_eligibility(club_id, chat.id)
-        if not eligible:
-            await message.reply_text(msg)
+        if not await _gate_cashout(
+            message, context, club_id, chat.id, has_methods=not simple
+        ):
             return ConversationHandler.END
-        if msg:
-            await message.reply_text(msg)
         # Auto-mode cashouts are hands-off; skip the "Cash out initiated." ping so
         # admins are only alerted when the flow actually needs a human.
         if not get_auto_cashout_enabled(club_id):
@@ -207,7 +241,6 @@ async def cashout_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context, chat.id, club_id=club_id, title=chat.title
     )
 
-    simple = get_club_simple_mode(club_id, "cashout")
     if simple:
         max_amt = get_cashout_max_amount(club_id)
         soft_limit = get_cashout_soft_limit(club_id)
@@ -287,13 +320,11 @@ async def cashout_amount_received(update: Update, context: ContextTypes.DEFAULT_
             cashout_chat_id = context.chat_data.get("cashout_chat_id")
             if club_id and cashout_chat_id:
                 if not is_club_staff(uid, club_id):
-                    eligible, msg = check_cashout_eligibility(club_id, cashout_chat_id)
-                    if not eligible:
-                        await update.message.reply_text(msg)
+                    if not await _gate_cashout(
+                        update.message, context, club_id, cashout_chat_id
+                    ):
                         _cleanup_after_flow(context)
                         return ConversationHandler.END
-                    if msg:
-                        await update.message.reply_text(msg)
 
     club_id = context.chat_data.get("cashout_club_id")
     if not club_id:
@@ -355,13 +386,15 @@ async def cashout_simple_amount_received(
             cashout_chat_id = context.chat_data.get("cashout_chat_id")
             if club_id and cashout_chat_id:
                 if not is_club_staff(uid, club_id):
-                    eligible, msg = check_cashout_eligibility(club_id, cashout_chat_id)
-                    if not eligible:
-                        await update.message.reply_text(msg)
+                    if not await _gate_cashout(
+                        update.message,
+                        context,
+                        club_id,
+                        cashout_chat_id,
+                        has_methods=False,
+                    ):
                         _cleanup_after_flow(context)
                         return ConversationHandler.END
-                    if msg:
-                        await update.message.reply_text(msg)
 
     club_id = context.chat_data.get("cashout_club_id")
     if not club_id:
@@ -546,13 +579,11 @@ async def cashout_auto_amount_received(update, context):
             club_id0 = context.chat_data.get("cashout_club_id")
             cashout_chat_id = context.chat_data.get("cashout_chat_id")
             if club_id0 and cashout_chat_id and not is_club_staff(uid, club_id0):
-                eligible, msg = check_cashout_eligibility(club_id0, cashout_chat_id)
-                if not eligible:
-                    await update.message.reply_text(msg)
+                if not await _gate_cashout(
+                    update.message, context, club_id0, cashout_chat_id
+                ):
                     _cleanup_after_flow(context)
                     return ConversationHandler.END
-                if msg:
-                    await update.message.reply_text(msg)
 
     club_id = context.chat_data.get("cashout_club_id")
     if not club_id:
@@ -581,10 +612,13 @@ async def cashout_auto_amount_received(update, context):
 
     # Pre-claim: require at least one automatable eligible method for this amount
     # so we never claim chips we then can't pay out.
-    if not _auto_eligible_methods(update, club_id, amount):
+    if not _auto_eligible_methods(update, context, club_id, amount):
         lowest = get_lowest_minimum(club_id, "cashout")
+        denial = context.chat_data.get("cashout_cooldown_denial")
         if lowest is not None and amount < lowest:
             msg = f"Sorry! The minimum cashout amount is ${lowest:,.2f}."
+        elif denial:
+            msg = denial
         else:
             msg = (
                 f"No cashout methods available for ${amount}. "
@@ -603,12 +637,16 @@ async def cashout_auto_amount_received(update, context):
     return await _auto_show_methods(update, context)
 
 
-def _auto_eligible_methods(update, club_id, amount):
-    """Active cashout methods for the amount that have an automated handle format."""
+def _auto_eligible_methods(update, context, club_id, amount):
+    """Active cashout methods for the amount that have an automated handle format.
+
+    While the cashout cooldown is running, only methods that skip it.
+    """
     methods = get_methods_for_amount(club_id, "cashout", amount)
     chat = update.effective_chat
     if chat is not None:
         methods = filter_cashout_methods_for_chat(int(chat.id), methods)
+    methods = _cooldown_filtered_methods(context, methods)
     return [m for m in methods if supported_cashout_slug(m.get("slug"))]
 
 
@@ -738,7 +776,7 @@ async def _auto_run_claim(update, context):
 async def _auto_show_methods(update, context):
     club_id = context.chat_data.get("cashout_club_id")
     amount = context.chat_data.get("cashout_amount")
-    methods = _auto_eligible_methods(update, club_id, amount)
+    methods = _auto_eligible_methods(update, context, club_id, amount)
     if not methods:
         return await _auto_escalate(
             update,
@@ -794,6 +832,13 @@ async def cashout_auto_method_chosen(update, context):
         return await _auto_escalate(
             update, context, detail="Selected method not allowed for this group."
         )
+    if _method_blocked_by_cooldown(context, method):
+        try:
+            await query.edit_message_text(context.chat_data["cashout_cooldown_denial"])
+        except Exception:
+            pass
+        _cleanup_after_flow(context)
+        return ConversationHandler.END
     slug = (method.get("slug") or "").strip().lower()
     if not supported_cashout_slug(slug):
         return await _auto_escalate(
@@ -1187,13 +1232,17 @@ async def _show_method_keyboard(update, context, first_pick=False):
     chat = update.effective_chat
     if chat is not None:
         methods = filter_cashout_methods_for_chat(int(chat.id), methods)
+    methods = _cooldown_filtered_methods(context, methods)
     available = [m for m in methods if m["id"] not in already_selected]
 
     if not available:
         if first_pick:
             lowest = get_lowest_minimum(club_id, "cashout")
+            denial = context.chat_data.get("cashout_cooldown_denial")
             if lowest is not None and amount < lowest:
                 msg = f"Sorry! The minimum cashout amount is ${lowest:,.2f}."
+            elif denial:
+                msg = denial
             else:
                 msg = f"No cashout methods available for ${amount}. Please try a different amount."
             if update.message:
@@ -1273,6 +1322,11 @@ async def cashout_method_chosen(update: Update, context: ContextTypes.DEFAULT_TY
         await query.edit_message_text(
             "That payment method is not available for this group."
         )
+        return ConversationHandler.END
+
+    if _method_blocked_by_cooldown(context, method):
+        await query.edit_message_text(context.chat_data["cashout_cooldown_denial"])
+        _cleanup_after_flow(context)
         return ConversationHandler.END
 
     context.chat_data["cashout_current_method"] = method
@@ -1444,6 +1498,7 @@ def _cleanup(context):
         "cashout_union_shorthand",
         "cashout_method_display_name",
         "cashout_payment_sub_option_id",
+        "cashout_cooldown_denial",
     ):
         context.chat_data.pop(key, None)
 

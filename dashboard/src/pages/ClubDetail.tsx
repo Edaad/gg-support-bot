@@ -558,7 +558,9 @@ function GeneralTab({
         </label>
         <p className="ml-6 mt-1 mb-3 text-xs text-ink-muted">
           When enabled, players must wait a set number of hours after their last deposit or cashout before
-          requesting a new cashout. Admins are exempt.
+          requesting a new cashout. Admins are exempt. Applies to every cashout method by default;
+          untick &ldquo;Apply cashout cooldown&rdquo; on a cashout method (e.g. crypto) to let players
+          use it during cooldown.
         </p>
         {form.cashout_cooldown_enabled && (
           <div className="mt-3 space-y-4 rounded-lg border border-border bg-bg p-4">
