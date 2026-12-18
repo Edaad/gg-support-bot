@@ -142,7 +142,19 @@ def format_payment_notification(
         goods_or_services=goods_or_services,
         requires_refund=bool(getattr(gate, "requires_refund", False)),
         group_title=group_title,
+        amount_cents=_int_or_none(getattr(payment, "amount_cents", None)),
+        payment_method_slug=method_slug,
+        payment_id=_int_or_none(getattr(payment, "id", None)),
     )
+
+
+def _int_or_none(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def notification_keyboard_kind(

@@ -33,6 +33,9 @@ def _enter_eligible(stack: ExitStack) -> None:
         patch.object(pad, "has_recent_add_command_in_chat", return_value=False)
     )
     stack.enter_context(
+        patch.object(pad, "manual_add_covers_payment", return_value=False)
+    )
+    stack.enter_context(
         patch.object(
             pad,
             "_run_payment_chip_match_after_attempt",
@@ -98,6 +101,7 @@ class AutoDepositIneligibleReasonTestCase(unittest.TestCase):
             patch.object(pad, "get_auto_deposit_on_payment_enabled", return_value=True),
             patch.object(pad, "has_recent_deposit_command_in_chat", return_value=True),
             patch.object(pad, "has_recent_add_command_in_chat", return_value=False),
+            patch.object(pad, "manual_add_covers_payment", return_value=False),
         ):
             self.assertEqual(
                 pad.auto_deposit_ineligible_reason(
@@ -221,6 +225,7 @@ class MaybeAutoDepositGatingTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(pad, "get_auto_deposit_on_payment_enabled", return_value=True),
             patch.object(pad, "has_recent_deposit_command_in_chat", return_value=True),
             patch.object(pad, "has_recent_add_command_in_chat", return_value=False),
+            patch.object(pad, "manual_add_covers_payment", return_value=False),
             patch.object(
                 pad,
                 "run_auto_chip_add",
@@ -338,6 +343,7 @@ class MaybeAutoDepositSuccessTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(pad, "get_auto_deposit_on_payment_enabled", return_value=True),
             patch.object(pad, "has_recent_deposit_command_in_chat", return_value=True),
             patch.object(pad, "has_recent_add_command_in_chat", return_value=False),
+            patch.object(pad, "manual_add_covers_payment", return_value=False),
             patch.object(
                 pad,
                 "run_auto_chip_add",
@@ -385,6 +391,7 @@ class MaybeAutoDepositSuccessTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(pad, "get_auto_deposit_on_payment_enabled", return_value=True),
             patch.object(pad, "has_recent_deposit_command_in_chat", return_value=True),
             patch.object(pad, "has_recent_add_command_in_chat", return_value=False),
+            patch.object(pad, "manual_add_covers_payment", return_value=False),
             patch.object(
                 pad,
                 "run_auto_chip_add",
@@ -426,6 +433,7 @@ class MaybeAutoDepositSuccessTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(pad, "get_auto_deposit_on_payment_enabled", return_value=True),
             patch.object(pad, "has_recent_deposit_command_in_chat", return_value=True),
             patch.object(pad, "has_recent_add_command_in_chat", return_value=False),
+            patch.object(pad, "manual_add_covers_payment", return_value=False),
             patch.object(
                 pad,
                 "run_auto_chip_add",
@@ -723,3 +731,130 @@ class CreatorStaffFooterTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManualAddAlreadyCreditedTestCase(unittest.IsolatedAsyncioTestCase):
+    """Staff /added off a screenshot before the payment notification arrived."""
+
+    def _base(self, stack: ExitStack, *, covered: bool) -> MagicMock:
+        stack.enter_context(
+            patch.object(pad, "get_auto_deposit_on_payment_enabled", return_value=True)
+        )
+        stack.enter_context(
+            patch.object(pad, "has_recent_deposit_command_in_chat", return_value=True)
+        )
+        stack.enter_context(
+            patch.object(pad, "has_recent_add_command_in_chat", return_value=False)
+        )
+        return stack.enter_context(
+            patch.object(pad, "manual_add_covers_payment", return_value=covered)
+        )
+
+    def test_reason_when_manual_add_covers_payment(self) -> None:
+        with ExitStack() as stack:
+            mock_covers = self._base(stack, covered=True)
+            reason = pad.auto_deposit_ineligible_reason(
+                club_id=CLUB_ID_CLUBGTO,
+                telegram_chat_id=CHAT_ID,
+                auto_bound=True,
+                group_title="GTO / 8440-9623 / GS7755",
+                amount_cents=30000,
+                payment_method_slug="venmo",
+                payment_id=6062,
+            )
+        self.assertEqual(reason, pad.SKIP_REASON_MANUAL_ADD)
+        mock_covers.assert_called_once_with(
+            telegram_chat_id=CHAT_ID,
+            amount_cents=30000,
+            payment_method_slug="venmo",
+            payment_id=6062,
+        )
+
+    def test_no_amount_skips_the_check(self) -> None:
+        with ExitStack() as stack:
+            mock_covers = self._base(stack, covered=True)
+            reason = pad.auto_deposit_ineligible_reason(
+                club_id=CLUB_ID_CLUBGTO,
+                telegram_chat_id=CHAT_ID,
+                auto_bound=True,
+                group_title="GTO / 8440-9623 / GS7755",
+            )
+        self.assertIsNone(reason)
+        mock_covers.assert_not_called()
+
+    def test_footer_says_already_credited(self) -> None:
+        with ExitStack() as stack:
+            self._base(stack, covered=True)
+            footer = pad.format_creator_club_staff_footer(
+                club_id=CLUB_ID_CLUBGTO,
+                telegram_chat_id=CHAT_ID,
+                auto_bound=True,
+                group_title="GTO / 8440-9623 / GS7755",
+                amount_cents=30000,
+                payment_method_slug="venmo",
+                payment_id=6062,
+            )
+        self.assertEqual(footer, pad.CREATOR_STAFF_FOOTER_MANUAL_ADD)
+
+    async def test_skip_links_payment_and_never_chip_adds(self) -> None:
+        with ExitStack() as stack:
+            self._base(stack, covered=True)
+            mock_run = stack.enter_context(
+                patch.object(pad, "run_auto_chip_add", new_callable=AsyncMock)
+            )
+            mock_link = stack.enter_context(
+                patch.object(pad, "link_payment_to_unmatched_staff_add")
+            )
+            mock_record = stack.enter_context(
+                patch.object(pad, "record_auto_deposit_event")
+            )
+            stack.enter_context(patch.object(pad, "_close_unsent_chip_add"))
+            await pad.maybe_auto_deposit_from_payment(
+                club_id=CLUB_ID_CLUBGTO,
+                telegram_chat_id=CHAT_ID,
+                amount_cents=30000,
+                auto_bound=True,
+                payment_method_slug="venmo",
+                payment_id=6062,
+                group_title="GTO / 8440-9623 / GS7755",
+            )
+        mock_run.assert_not_awaited()
+        mock_link.assert_called_once_with(
+            telegram_chat_id=CHAT_ID,
+            amount_cents=30000,
+            payment_method_slug="venmo",
+            payment_id=6062,
+        )
+        self.assertEqual(
+            mock_record.call_args.kwargs["skip_reason"], pad.SKIP_REASON_MANUAL_ADD
+        )
+
+    async def test_runs_when_no_manual_add(self) -> None:
+        with ExitStack() as stack:
+            self._base(stack, covered=False)
+            mock_run = stack.enter_context(
+                patch.object(
+                    pad,
+                    "run_auto_chip_add",
+                    new_callable=AsyncMock,
+                    return_value=(False, "config_missing"),
+                )
+            )
+            stack.enter_context(
+                patch.object(
+                    pad,
+                    "_run_payment_chip_match_after_attempt",
+                    new_callable=AsyncMock,
+                )
+            )
+            stack.enter_context(patch.object(pad, "record_auto_deposit_event"))
+            await pad.maybe_auto_deposit_from_payment(
+                club_id=CLUB_ID_CLUBGTO,
+                telegram_chat_id=CHAT_ID,
+                amount_cents=30000,
+                auto_bound=True,
+                payment_method_slug="venmo",
+                payment_id=6062,
+                group_title="GTO / 8440-9623 / GS7755",
+            )
+        mock_run.assert_awaited_once()

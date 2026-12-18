@@ -25,6 +25,10 @@ from bot.services.mtproto_group_add import (
     format_add_confirmation,
 )
 from bot.services.payment_auto_deposit_events import record_auto_deposit_event
+from bot.services.payment_chip_match import (
+    link_payment_to_unmatched_staff_add,
+    manual_add_covers_payment,
+)
 from bot.services.deposit_funnel_events import (
     record_chips_credited_funnel,
     record_payment_funnel_from_ingest,
@@ -63,6 +67,12 @@ CREATOR_STAFF_FOOTER_NO_RECENT_DEPOSIT = (
     "<b>Manual action required</b> — did not see /deposit in this group in the "
     f"last {DEPOSIT_COMMAND_WINDOW_MINUTES} minutes. Bind and /add as usual."
 )
+SKIP_REASON_MANUAL_ADD = "manual_add_already_credited"
+
+CREATOR_STAFF_FOOTER_MANUAL_ADD = (
+    "<b>Auto-add skipped</b> — staff already used /add for this amount in this "
+    "group before the payment arrived. Chips were already added; do not /add again."
+)
 CREATOR_STAFF_FOOTER_RECENT_ADD = (
     "<b>Auto-add skipped</b> — /add was used in this group in the "
     f"last {DEPOSIT_COMMAND_WINDOW_MINUTES} minutes. Chips may already have been "
@@ -95,8 +105,15 @@ def auto_deposit_ineligible_reason(
     goods_or_services: bool = False,
     requires_refund: bool = False,
     group_title: str | None = None,
+    amount_cents: int | None = None,
+    payment_method_slug: str | None = None,
+    payment_id: int | None = None,
 ) -> str | None:
-    """Return why e2e auto-deposit was skipped, or None when eligible."""
+    """Return why e2e auto-deposit was skipped, or None when eligible.
+
+    With ``amount_cents``, also skips when staff already /added this payment
+    (see ``manual_add_covers_payment``).
+    """
     if not auto_bound:
         return "auto_bound_false"
     if goods_or_services or requires_refund:
@@ -117,6 +134,13 @@ def auto_deposit_ineligible_reason(
         within_minutes=DEPOSIT_COMMAND_WINDOW_MINUTES,
     ):
         return "recent_add_command"
+    if amount_cents is not None and manual_add_covers_payment(
+        telegram_chat_id=int(telegram_chat_id),
+        amount_cents=int(amount_cents),
+        payment_method_slug=payment_method_slug,
+        payment_id=payment_id,
+    ):
+        return SKIP_REASON_MANUAL_ADD
     return None
 
 
@@ -128,6 +152,9 @@ def is_creator_club_auto_deposit_eligible(
     goods_or_services: bool = False,
     requires_refund: bool = False,
     group_title: str | None = None,
+    amount_cents: int | None = None,
+    payment_method_slug: str | None = None,
+    payment_id: int | None = None,
 ) -> bool:
     """True when payment will run full auto chip-add on ingest."""
     return (
@@ -138,6 +165,9 @@ def is_creator_club_auto_deposit_eligible(
             goods_or_services=goods_or_services,
             requires_refund=requires_refund,
             group_title=group_title,
+            amount_cents=amount_cents,
+            payment_method_slug=payment_method_slug,
+            payment_id=payment_id,
         )
         is None
     )
@@ -151,6 +181,9 @@ def format_creator_club_staff_footer(
     goods_or_services: bool = False,
     requires_refund: bool = False,
     group_title: str | None = None,
+    amount_cents: int | None = None,
+    payment_method_slug: str | None = None,
+    payment_id: int | None = None,
 ) -> str | None:
     """Return staff footer when e2e auto-deposit is enabled for the club."""
     if club_id is None:
@@ -171,6 +204,9 @@ def format_creator_club_staff_footer(
         goods_or_services=goods_or_services,
         requires_refund=requires_refund,
         group_title=group_title,
+        amount_cents=amount_cents,
+        payment_method_slug=payment_method_slug,
+        payment_id=payment_id,
     )
     if reason is None:
         return CREATOR_STAFF_FOOTER_AUTO
@@ -178,6 +214,8 @@ def format_creator_club_staff_footer(
         return CREATOR_STAFF_FOOTER_NO_RECENT_DEPOSIT
     if reason == "recent_add_command":
         return CREATOR_STAFF_FOOTER_RECENT_ADD
+    if reason == SKIP_REASON_MANUAL_ADD:
+        return CREATOR_STAFF_FOOTER_MANUAL_ADD
     return CREATOR_STAFF_FOOTER_MANUAL
 
 
@@ -190,6 +228,9 @@ def append_creator_club_staff_footer(
     goods_or_services: bool = False,
     requires_refund: bool = False,
     group_title: str | None = None,
+    amount_cents: int | None = None,
+    payment_method_slug: str | None = None,
+    payment_id: int | None = None,
 ) -> str:
     """Append e2e auto-deposit staff footer when applicable."""
     footer = format_creator_club_staff_footer(
@@ -199,6 +240,9 @@ def append_creator_club_staff_footer(
         goods_or_services=goods_or_services,
         requires_refund=requires_refund,
         group_title=group_title,
+        amount_cents=amount_cents,
+        payment_method_slug=payment_method_slug,
+        payment_id=payment_id,
     )
     if not footer:
         return text
@@ -413,6 +457,9 @@ def _persist_payment_chip_add(
             goods_or_services=goods_or_services,
             requires_refund=requires_refund,
             group_title=title,
+            amount_cents=amount_cents,
+            payment_method_slug=payment_method_slug,
+            payment_id=payment_id,
         )
         is not None
     ):
@@ -449,6 +496,19 @@ def _record_skip_event(
     group_title: str | None,
     skip_reason: str,
 ) -> None:
+    if skip_reason == SKIP_REASON_MANUAL_ADD and telegram_chat_id is not None:
+        try:
+            link_payment_to_unmatched_staff_add(
+                telegram_chat_id=int(telegram_chat_id),
+                amount_cents=int(amount_cents),
+                payment_method_slug=payment_method_slug,
+                payment_id=int(payment_id),
+            )
+        except Exception:
+            logger.exception(
+                "payment_auto_deposit: link to earlier /add failed payment_id=%s",
+                payment_id,
+            )
     record_auto_deposit_event(
         payment_method_slug=payment_method_slug,
         payment_id=payment_id,
@@ -527,6 +587,9 @@ async def maybe_auto_deposit_from_payment(
             goods_or_services=goods_or_services,
             requires_refund=requires_refund,
             group_title=title,
+            amount_cents=amount_cents,
+            payment_method_slug=payment_method_slug,
+            payment_id=payment_id,
         )
         if pre_reason is not None:
             logger.info(
@@ -565,6 +628,9 @@ async def maybe_auto_deposit_from_payment(
                 goods_or_services=goods_or_services,
                 requires_refund=requires_refund,
                 group_title=title,
+                amount_cents=amount_cents,
+                payment_method_slug=payment_method_slug,
+                payment_id=payment_id,
             )
             if skip_reason is not None:
                 logger.info(

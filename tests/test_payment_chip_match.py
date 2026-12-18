@@ -230,3 +230,88 @@ class PersistCryptoMetadataTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _add(cents: int, minutes_ago: int, rid: str = "tg-1-1") -> pcm.UnmatchedStaffAdd:
+    return pcm.UnmatchedStaffAdd(
+        request_id=rid,
+        amount_cents=cents,
+        started_at=datetime(2026, 12, 18, 23, 0, tzinfo=timezone.utc)
+        - timedelta(minutes=minutes_ago),
+    )
+
+
+class PairUnmatchedStaffAddsTestCase(unittest.TestCase):
+    def test_add_with_no_match_is_left_over(self) -> None:
+        adds = [_add(30000, 14)]
+        self.assertEqual(pcm.pair_unmatched_staff_adds(adds, []), adds)
+
+    def test_matched_add_is_consumed(self) -> None:
+        self.assertEqual(pcm.pair_unmatched_staff_adds([_add(30000, 14)], [30000]), [])
+
+    def test_match_prefers_exact_amount(self) -> None:
+        a = _add(30050, 30, "tg-1-1")
+        b = _add(30000, 20, "tg-1-2")
+        self.assertEqual(pcm.pair_unmatched_staff_adds([a, b], [30000]), [a])
+
+    def test_match_within_tolerance(self) -> None:
+        self.assertEqual(pcm.pair_unmatched_staff_adds([_add(30000, 5)], [30080]), [])
+
+    def test_only_one_add_consumed_per_match(self) -> None:
+        a = _add(30000, 40, "tg-1-1")
+        b = _add(30000, 10, "tg-1-2")
+        self.assertEqual(pcm.pair_unmatched_staff_adds([a, b], [30000]), [b])
+
+
+class FindUnmatchedStaffAddTestCase(unittest.TestCase):
+    NOW = datetime(2026, 12, 18, 23, 4, 24, tzinfo=timezone.utc)
+
+    def _session(self, matched_cents: list[int]) -> MagicMock:
+        session = MagicMock()
+        session.query.return_value.filter.return_value.all.return_value = [
+            (c,) for c in matched_cents
+        ]
+        return session
+
+    def _row(self, amount: str, minutes_ago: int, rid: str = "tg-1-1") -> MagicMock:
+        row = MagicMock()
+        row.request_id = rid
+        row.amount = Decimal(amount)
+        row.started_at = self.NOW - timedelta(minutes=minutes_ago)
+        return row
+
+    def test_screenshot_add_before_notification_is_found(self) -> None:
+        # GS7755: /add 300 at 5:50 PM ET, Venmo notification at 6:04 PM ET.
+        with patch.object(
+            pcm, "_staff_add_rows", return_value=[self._row("300.00", 14)]
+        ):
+            got = pcm.find_unmatched_staff_add(
+                self._session([]), -100, 30000, now=self.NOW
+            )
+        self.assertIsNotNone(got)
+        self.assertEqual(got.amount_cents, 30000)
+
+    def test_different_amount_is_ignored(self) -> None:
+        with patch.object(
+            pcm, "_staff_add_rows", return_value=[self._row("250.00", 14)]
+        ):
+            got = pcm.find_unmatched_staff_add(
+                self._session([]), -100, 30000, now=self.NOW
+            )
+        self.assertIsNone(got)
+
+    def test_add_already_matched_to_a_payment_is_ignored(self) -> None:
+        with patch.object(
+            pcm, "_staff_add_rows", return_value=[self._row("300.00", 14)]
+        ):
+            got = pcm.find_unmatched_staff_add(
+                self._session([30000]), -100, 30000, now=self.NOW
+            )
+        self.assertIsNone(got)
+
+    def test_no_adds_skips_match_query(self) -> None:
+        session = self._session([])
+        with patch.object(pcm, "_staff_add_rows", return_value=[]):
+            got = pcm.find_unmatched_staff_add(session, -100, 30000, now=self.NOW)
+        self.assertIsNone(got)
+        session.query.assert_not_called()
