@@ -78,12 +78,10 @@ class ReferralHelpersTest(unittest.TestCase):
         self.assertIn(url, msg)
 
     def test_hop_and_existing_copy(self):
-        with patch.object(
-            ref, "support_account_username", return_value="@ClubGTOAdmin"
-        ):
+        with patch.object(ref, "support_account_username", return_value="@ClubGTO"):
             self.assertEqual(
                 ref.hop_message(4),
-                "Message @ClubGTOAdmin to get your support group.",
+                "Message @ClubGTO to get your support group.",
             )
         self.assertEqual(
             ref.existing_player_message("https://t.me/+abc"),
@@ -116,7 +114,7 @@ class ReferralHelpersTest(unittest.TestCase):
         )
         self.assertEqual(
             configs["clubgto"].referral_support_account,
-            "@ClubGTOAdmin",
+            "@ClubGTO",
         )
 
     def test_format_my_referrals(self):
@@ -230,7 +228,7 @@ class HandleStartPayloadTest(unittest.TestCase):
     @patch.object(ref, "get_link_by_code")
     @patch.object(ref, "get_db")
     @patch.object(ref, "_club_key_for_club_id", return_value="clubgto")
-    @patch.object(ref, "support_account_username", return_value="@ClubGTOAdmin")
+    @patch.object(ref, "support_account_username", return_value="@ClubGTO")
     def test_first_click_creates_pending(
         self, _user, _key, mock_get_db, mock_link, _sgc
     ):
@@ -244,14 +242,14 @@ class HandleStartPayloadTest(unittest.TestCase):
             clicker_telegram_user_id=555, code="ref_AbCdEfGhIjKl"
         )
         self.assertEqual(result.kind, "hop")
-        self.assertIn("@ClubGTOAdmin", result.text)
+        self.assertIn("@ClubGTO", result.text)
         session.add.assert_called_once()
 
     @patch.object(ref, "fetch_support_group_chat_by_club_player", return_value=None)
     @patch.object(ref, "get_link_by_code")
     @patch.object(ref, "get_db")
     @patch.object(ref, "_club_key_for_club_id", return_value="clubgto")
-    @patch.object(ref, "support_account_username", return_value="@ClubGTOAdmin")
+    @patch.object(ref, "support_account_username", return_value="@ClubGTO")
     def test_second_click_ignored(self, _user, _key, mock_get_db, mock_link, _sgc):
         mock_link.return_value = _link(id=2, code="ref_SecondLink01")
         already = _attr(referral_link_id=1)
