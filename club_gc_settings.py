@@ -241,7 +241,7 @@ def build_club_gc_config() -> Mapping[str, ClubGcConfig]:
                 "GC_LINK_CLUB_ID_CLUB_GTO", default_dashboard_id=4
             ),
             referral_support_account=_env_str(
-                "REFERRAL_SUPPORT_ACCOUNT_CLUB_GTO", "@ClubGTOAdmin"
+                "REFERRAL_SUPPORT_ACCOUNT_CLUB_GTO", "@ClubGTO"
             ),
         ),
     }
