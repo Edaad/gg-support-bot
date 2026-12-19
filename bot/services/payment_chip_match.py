@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from db.connection import get_db
 from db.models import (
     CashAppPayment,
+    ClubggRpaEvent,
     CryptoPayment,
     PayPalPayment,
     PaymentChipMatch,
@@ -459,6 +460,188 @@ def match_chip_add_sync(
             recent_unmatched=[],
         )
         return picked, [], text
+
+
+@dataclass(frozen=True)
+class UnmatchedStaffAdd:
+    """A staff /add in a group that no payment notification has been matched to yet."""
+
+    request_id: str
+    amount_cents: int
+    started_at: datetime
+
+
+def _staff_add_rows(session, telegram_chat_id: int, *, since: datetime) -> list:
+    from bot.services.clubgg_rpa_events import OP_DEPOSIT, SOURCE_STAFF_ADD
+
+    return (
+        session.query(ClubggRpaEvent)
+        .filter(
+            ClubggRpaEvent.telegram_chat_id == int(telegram_chat_id),
+            ClubggRpaEvent.source == SOURCE_STAFF_ADD,
+            ClubggRpaEvent.operation == OP_DEPOSIT,
+            # A stale /add was refused before it moved chips.
+            ClubggRpaEvent.status != "stale",
+            ClubggRpaEvent.amount.isnot(None),
+            ClubggRpaEvent.started_at >= since,
+        )
+        .order_by(ClubggRpaEvent.started_at.asc())
+        .all()
+    )
+
+
+def pair_unmatched_staff_adds(
+    adds: list[UnmatchedStaffAdd], matched_add_cents: list[int]
+) -> list[UnmatchedStaffAdd]:
+    """Drop one /add per /add↔payment match (exact amount first, then ±$1).
+
+    What is left are /adds whose chips went out with no payment linked to them.
+    """
+    remaining = list(adds)
+    for cents in matched_add_cents:
+        exact = [a for a in remaining if a.amount_cents == int(cents)]
+        close = exact or [
+            a for a in remaining if amount_within_tolerance(a.amount_cents, cents)
+        ]
+        if close:
+            remaining.remove(close[0])
+    return remaining
+
+
+def find_unmatched_staff_add(
+    session,
+    telegram_chat_id: int,
+    amount_cents: int,
+    *,
+    now: datetime,
+) -> UnmatchedStaffAdd | None:
+    """Newest staff /add (±$1 of amount) in the lookback that no payment matched."""
+    since = now - LOOKBACK
+    adds: list[UnmatchedStaffAdd] = []
+    for row in _staff_add_rows(session, int(telegram_chat_id), since=since):
+        adds.append(
+            UnmatchedStaffAdd(
+                request_id=str(row.request_id),
+                amount_cents=amount_decimal_to_cents(Decimal(row.amount)),
+                started_at=_ensure_aware(row.started_at),
+            )
+        )
+    if not adds:
+        return None
+    matched_add_cents = [
+        int(cents)
+        for (cents,) in session.query(PaymentChipMatch.amount_cents)
+        .filter(
+            PaymentChipMatch.telegram_chat_id == int(telegram_chat_id),
+            PaymentChipMatch.via == VIA_ADD,
+            PaymentChipMatch.matched_at >= since,
+        )
+        .all()
+    ]
+    leftovers = [
+        a
+        for a in pair_unmatched_staff_adds(adds, matched_add_cents)
+        if amount_within_tolerance(a.amount_cents, amount_cents)
+    ]
+    return leftovers[-1] if leftovers else None
+
+
+def _payment_matched_to_add(session, method_slug: str, payment_id: int) -> bool:
+    row = (
+        session.query(PaymentChipMatch.id)
+        .filter_by(
+            payment_method_slug=method_slug,
+            payment_id=int(payment_id),
+            via=VIA_ADD,
+        )
+        .first()
+    )
+    return row is not None
+
+
+def manual_add_covers_payment(
+    *,
+    telegram_chat_id: int,
+    amount_cents: int,
+    payment_method_slug: str | None = None,
+    payment_id: int | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """True when staff already /added chips for this payment.
+
+    Either the payment is already matched to a /add, or the group has a /add of
+    the same amount (±$1) in the last LOOKBACK that no payment was matched to:
+    staff credited off a screenshot before the payment notification arrived.
+    """
+    now_utc = _ensure_aware(now or datetime.now(timezone.utc))
+    with get_db() as session:
+        if (
+            payment_method_slug
+            and payment_id is not None
+            and _payment_matched_to_add(session, payment_method_slug, int(payment_id))
+        ):
+            return True
+        return (
+            find_unmatched_staff_add(
+                session, int(telegram_chat_id), int(amount_cents), now=now_utc
+            )
+            is not None
+        )
+
+
+def link_payment_to_unmatched_staff_add(
+    *,
+    telegram_chat_id: int,
+    amount_cents: int,
+    payment_method_slug: str,
+    payment_id: int,
+    now: datetime | None = None,
+) -> bool:
+    """Match this payment to the /add that already credited it. True when linked.
+
+    The /add then stops counting as unmatched, so it cannot hold back a later
+    payment of the same amount.
+    """
+    now_utc = _ensure_aware(now or datetime.now(timezone.utc))
+    with get_db() as session:
+        add = find_unmatched_staff_add(
+            session, int(telegram_chat_id), int(amount_cents), now=now_utc
+        )
+        if add is None:
+            return False
+        candidates = _load_candidates_for_chat(
+            session,
+            int(telegram_chat_id),
+            now=now_utc,
+            require_in_window=False,
+        )
+        candidate = next(
+            (
+                c
+                for c in candidates
+                if c.method_slug == payment_method_slug
+                and c.payment_id == int(payment_id)
+            ),
+            None,
+        )
+        if candidate is None:
+            return False
+        persisted = _persist_match(
+            session,
+            candidate=candidate,
+            amount_cents=add.amount_cents,
+            via=VIA_ADD,
+            actor_telegram_user_id=None,
+        )
+        if persisted is not None:
+            logger.info(
+                "payment_chip_match: linked %s #%s to earlier /add %s "
+                "(auto-deposit skipped)",
+                payment_method_slug,
+                payment_id,
+                add.request_id,
+            )
+        return persisted is not None
 
 
 # Temporarily off — staff PAYMENT_NOTIFICATION_CHAT_ID was too noisy.
