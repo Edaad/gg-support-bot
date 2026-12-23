@@ -534,9 +534,11 @@ class FindVerifierTests(NativeDbTestCase):
         (claimed,) = ns.claim_due_finds(NOW, limit=5, lease=timedelta(minutes=5))
         return claimed
 
-    async def verify(self, chain: FakeChain, f: ns.ClaimedFind, b=None) -> str:
+    async def verify(
+        self, chain: FakeChain, f: ns.ClaimedFind, b=None, *, now=NOW
+    ) -> str:
         return await nv.process_find(
-            f, b=b or FakeRpc(chain, label="B"), wallets=self.wallets, now=NOW
+            f, b=b or FakeRpc(chain, label="B"), wallets=self.wallets, now=now
         )
 
     async def test_incident_verifies_and_is_shadowed_by_default(self):
@@ -658,14 +660,27 @@ class FindVerifierTests(NativeDbTestCase):
         self.assertEqual(await self.verify(chain, f, b), ns.FIND_HELD)
         self.assertIn("missing trie node", self.rows(QuicknodeNativeFind)[0].reason)
 
-    async def test_price_unavailable_holds(self):
+    async def test_price_feeds_disagreeing_holds(self):
+        chain = incident_chain()
+        f = await self.found(chain)
+        with patch(
+            "bot.services.quicknode.native_verifier.historical_quote",
+            AsyncMock(return_value=Quote(ok=False, reason="price_feeds_disagree")),
+        ):
+            self.assertEqual(await self.verify(chain, f), ns.FIND_HELD)
+
+    async def test_price_feed_outage_retries_for_an_hour_then_holds(self):
         chain = incident_chain()
         f = await self.found(chain)
         with patch(
             "bot.services.quicknode.native_verifier.historical_quote",
             AsyncMock(return_value=Quote(ok=False, reason="price_feed_down")),
         ):
-            self.assertEqual(await self.verify(chain, f), ns.FIND_HELD)
+            self.assertEqual(await self.verify(chain, f), "retry")
+            self.alert.assert_not_awaited()
+            self.assertEqual(
+                await self.verify(chain, f, now=NOW + timedelta(hours=2)), ns.FIND_HELD
+            )
 
     async def test_largest_find_is_claimed_first(self):
         with self.factory() as s:

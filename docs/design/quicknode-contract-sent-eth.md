@@ -2,6 +2,8 @@
 
 **Status:** built for shadow mode on branch `claude/quicknode-contract-sent-eth`. It is off until `QUICKNODE_NATIVE_FINDS=1` is set. A chain posts real credits only once it is listed in `QUICKNODE_NATIVE_POST_CHAINS`.
 
+On Ethereum a QuickNode Stream can also report these txs within minutes; see [QUICKNODE_TRACE_STREAM.md](../QUICKNODE_TRACE_STREAM.md).
+
 **What's built:**
 - Migration `0037`.
 - The poller (`native_poller.py`), the trace parser (`native_trace.py`) and the find verifier (`native_verifier.py`).

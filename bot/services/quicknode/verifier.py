@@ -60,7 +60,7 @@ def decide(a: TxView, b: TxView, *, age: timedelta, floor: int) -> Decision:
             return Decision("reject", "below_start_block")
         if not a.transfers:
             reason = a.skipped[0] if a.skipped else "no_tracked_transfer"
-            return Decision("reject", reason)
+            return Decision("reject", reason, a)
         return Decision("verified", "ok", a)
 
     statuses = {a.status, b.status}
@@ -239,6 +239,45 @@ async def _handle_transfer(
     return store.TRANSFER_POSTED
 
 
+async def _native_check(
+    hint: store.ClaimedHint, view: TxView, *, wallets: qc.WalletMap, now: datetime
+) -> str | None:
+    """Look for native coin the tx paid a wallet through a contract call.
+
+    The decoders cannot see that money (no log, ``tx.to`` is the contract), so a
+    hint without a direct native send gets its block traced. Returns a reason to
+    retry the hint, or None when the check is finished.
+    """
+    if hint.chain not in qc.EVM_CHAINS or not qc.native_finds_enabled():
+        return None
+    if view.block_number is None:
+        return None
+    if any(t.contract is None for t in view.transfers):
+        return None  # a direct send to a codeless wallet runs no contract
+    from bot.services.quicknode.native_poller import check_hinted_block
+
+    try:
+        await check_hinted_block(
+            hint.chain, view.block_number, wallets=wallets, now=now
+        )
+    except Exception as exc:
+        # Any failure must end in an alert, never in endless silent retries.
+        logger.warning(
+            "quicknode: native check failed tx=%s err=%s: %s",
+            hint.tx_hash,
+            type(exc).__name__,
+            exc,
+        )
+        if now - hint.first_seen_at < qc.NATIVE_TRACE_GIVE_UP:
+            return "native_check_failed"
+        await alert(
+            f"[quicknode] could not trace {hint.chain} block {view.block_number} for "
+            f"contract-sent coin. Check by hand. "
+            f"{qc.explorer_url(hint.chain, hint.tx_hash)}"
+        )
+    return None
+
+
 async def process_hint(
     hint: store.ClaimedHint,
     *,
@@ -265,7 +304,24 @@ async def process_hint(
             next_check_at=now + backoff(hint.attempts),
         )
         return "retry"
+
+    async def retry_native_check(view: TxView) -> bool:
+        reason = await _native_check(hint, view, wallets=wallets, now=now)
+        if reason is None:
+            return False
+        store.finish_hint(
+            hint.id,
+            state=store.HINT_PENDING,
+            reason=reason,
+            attempts=attempts,
+            next_check_at=now + backoff(hint.attempts),
+        )
+        return True
+
     if decision.action == "reject":
+        # Rejected txs that did run on-chain may still have paid us internally.
+        if decision.view is not None and await retry_native_check(decision.view):
+            return "retry"
         store.finish_hint(
             hint.id,
             state=store.HINT_REJECTED,
@@ -316,6 +372,9 @@ async def process_hint(
             attempts=attempts,
             next_check_at=now + backoff(hint.attempts),
         )
+        return "retry"
+    # Token transfers are already credited; a retry finds them as duplicates.
+    if await retry_native_check(view):
         return "retry"
     store.finish_hint(
         hint.id, state=store.HINT_DONE, reason=",".join(states), attempts=attempts
