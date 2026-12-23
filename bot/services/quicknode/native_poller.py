@@ -190,6 +190,50 @@ async def process_block(
     return BlockOutcome(block_hash, hints, finds, held)
 
 
+async def _announce(chain: str, result: ns.WindowResult) -> None:
+    for note in result.conflicts or []:
+        await _alert(f"[quicknode] native find conflict: {note}")
+    for h in result.new_holds or []:
+        delta = "unknown" if h.balance_delta is None else f"{h.balance_delta} wei"
+        await _alert(
+            f"[quicknode] HELD block ({h.reason}): {chain} block {h.block_number} "
+            f"wallet {h.wallet} balance change {delta}. Not credited; a person must "
+            f"split it into per-tx credits. {qc.explorer_block_url(chain, h.block_number)}"
+        )
+
+
+async def check_hinted_block(
+    chain: str, number: int, *, wallets: qc.WalletMap, now: datetime
+) -> int:
+    """Look for contract-sent native coin in one final block. Returns new real finds.
+
+    Called for a tx hash that a webhook or Stream reported. The block is traced
+    only when a tracked wallet's balance moved in it, and recorded exactly as the
+    poller would. Raises TraceError / RpcError when it cannot be decided yet.
+    """
+    async with (
+        EvmRpc(qc.source_a_url(chain)) as a,
+        EvmRpc(qc.state_rpc_url(chain)) as b,
+    ):
+        pairs = PairCache(a)
+        floor = await dust_floor_wei(chain)
+        changed = {
+            w.address
+            for w in wallets.for_chain(chain)
+            if await changed_blocks(pairs, w.address, number - 1, number, floor)
+        }
+        if not changed:
+            return 0
+        outcome = await process_block(
+            chain, number, changed, a=a, b=b, pairs=pairs, wallets=wallets, floor=floor
+        )
+    result = ns.record_block(
+        chain, hints=outcome.hints, finds=outcome.finds, held=outcome.held, now=now
+    )
+    await _announce(chain, result)
+    return sum(1 for f in outcome.finds if not f.dust)
+
+
 async def _rewind_if_reorged(
     chain: str, cp: ns.Checkpoint, a: EvmRpc
 ) -> ns.Checkpoint | None:
@@ -362,15 +406,7 @@ async def poll_chain(
     )
     if not result.committed:
         return {"lost_race": 1}
-    for note in result.conflicts or []:
-        await _alert(f"[quicknode] native find conflict: {note}")
-    for h in result.new_holds or []:
-        delta = "unknown" if h.balance_delta is None else f"{h.balance_delta} wei"
-        await _alert(
-            f"[quicknode] HELD block ({h.reason}): {chain} block {h.block_number} "
-            f"wallet {h.wallet} balance change {delta}. Not credited; a person must "
-            f"split it into per-tx credits. {qc.explorer_block_url(chain, h.block_number)}"
-        )
+    await _announce(chain, result)
     real = sum(1 for f in finds if not f.dust)
     return {
         "blocks": len(changed),

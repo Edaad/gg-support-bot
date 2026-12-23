@@ -355,6 +355,30 @@ def commit_window(
         )
 
 
+def record_block(
+    chain: str,
+    *,
+    hints: list[str],
+    finds: list[NewFind],
+    held: list[NewHeld],
+    now: datetime,
+) -> WindowResult:
+    """Write one traced block without touching the poller's checkpoint.
+
+    Rows are keyed like the poller's, so whichever path sees a block second
+    changes nothing.
+    """
+    with get_db() as session:
+        return WindowResult(
+            committed=True,
+            new_hints=_insert_hints(session, chain, hints, now),
+            conflicts=[
+                c for c in (_upsert_find(session, chain, f, now) for f in finds) if c
+            ],
+            new_holds=[h for h in held if _upsert_held(session, chain, h, now)],
+        )
+
+
 # ---------------------------------------------------------------------- finds
 
 

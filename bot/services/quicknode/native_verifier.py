@@ -167,6 +167,12 @@ async def process_find(
         return await _hold(f, "no_block_time", now)
     symbol = qc.NATIVES[f.chain].symbol
     quote = await historical_quote(symbol, f.block_time)
+    if (
+        quote.reason == "price_feed_down"
+        and now - f.first_seen_at < qc.NATIVE_PRICE_GIVE_UP
+    ):
+        # The price is the one at block time, so waiting out a rate limit is safe.
+        return _retry(f, "price_feed_down", now)
     if not quote.ok or quote.price is None:
         return await _hold(
             f, quote.reason or "price_unavailable", now, price_sources=quote.sources

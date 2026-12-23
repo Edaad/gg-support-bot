@@ -293,6 +293,7 @@ NATIVE_SOURCE_MISMATCH_RUNS = 3
 NATIVE_CHECKPOINTS_KEPT = 1000
 NATIVE_FIND_BATCH = 10
 NATIVE_FIND_HASH_GRACE = timedelta(hours=1)
+NATIVE_PRICE_GIVE_UP = timedelta(hours=1)  # a feed outage retries this long, then holds
 NATIVE_DUST_FLOOR_USD = "0.50"
 # Upper bound on the dust floor whatever the price feeds say (wei).
 NATIVE_DUST_FLOOR_CAP_WEI = {
