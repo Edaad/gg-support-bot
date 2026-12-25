@@ -168,7 +168,7 @@ logger = logging.getLogger(__name__)
 # One-time gate before a Creator Club player's first Aces Table deposit.
 ACES_TABLE_JOIN_LINK = "https://clubgg.app.link/F1rW9jQJ15b"
 ACES_TABLE_JOIN_COPY = (
-    "You’ve unlocked Aces Table (Massiv Union)\n\n"
+    "You’ve chosen Aces Table (Massiv Union)\n\n"
     "Aces Table is a sister club to The Creator Club, with new opponents and "
     "more game selection!\n\n"
     "Join the club first, then complete your deposit:\n\n"
