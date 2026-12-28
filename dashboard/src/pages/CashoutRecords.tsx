@@ -218,11 +218,19 @@ function CashoutRecordCard({
             </label>
           </div>
         )}
-        <div className="shrink-0 pt-0.5 text-right">
-          <p className={`text-base font-semibold tabular-nums ${remainingClass}`}>
-            {fmtMoney(record.remaining)}
-          </p>
-          <p className="text-xs text-ink-muted">remaining</p>
+        <div className="flex shrink-0 flex-col gap-1 pt-0.5 text-right sm:flex-row sm:gap-4">
+          <div className="sm:min-w-20">
+            <p className="text-base font-semibold tabular-nums text-ink">
+              {fmtMoney(record.amount)}
+            </p>
+            <p className="text-xs text-ink-muted">original</p>
+          </div>
+          <div className="sm:min-w-20">
+            <p className={`text-base font-semibold tabular-nums ${remainingClass}`}>
+              {fmtMoney(record.remaining)}
+            </p>
+            <p className="text-xs text-ink-muted">remaining</p>
+          </div>
         </div>
         <CashoutCardMenu
           saving={saving}
